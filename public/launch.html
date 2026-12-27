@@ -6,13 +6,32 @@
   <title>Loading...</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
-<body style="font-family: Arial, sans-serif; text-align: center; padding-top: 80px; color: #2c3e50;">
+<body style="font-family: Arial, sans-serif; text-align: center; padding: 80px 20px 0; color: #2c3e50;">
   <p id="msg">Loading...</p>
+  <p id="detail" style="color: #888; font-size: 13px;"></p>
   <script>
     const tg = window.Telegram && window.Telegram.WebApp;
-    const startCode = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
+
+    // Looks for the link's code in every place Telegram can put it
+    function findStartCode() {
+      const fromTelegram = tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param;
+      if (fromTelegram) return fromTelegram;
+      const fromQuery = new URLSearchParams(window.location.search).get("tgWebAppStartParam");
+      if (fromQuery) return fromQuery;
+      const hash = window.location.hash.replace(/^#/, "");
+      const fromHash = new URLSearchParams(hash).get("tgWebAppStartParam");
+      return fromHash || "";
+    }
+
+    let startCode = "";
+    try {
+      startCode = decodeURIComponent(findStartCode()).trim().toLowerCase();
+    } catch (e) {
+      startCode = String(findStartCode()).trim().toLowerCase();
+    }
+
     const quiz = /^g(\d+)(bio|math|chem|phys)_u(\d+)$/.exec(startCode);
-    const exam = /^exam_([a-zA-Z0-9]+)$/.exec(startCode);
+    const exam = /^exam_([a-z0-9]+)$/.exec(startCode);
 
     if (exam) {
       window.location.replace(`exam.html?code=${exam[1]}`);
@@ -22,6 +41,7 @@
     } else {
       document.getElementById("msg").textContent =
         "This link isn't valid. Please open it from the channel post again.";
+      document.getElementById("detail").textContent = `Received code: ${startCode || "(none)"}`;
     }
   </script>
 </body>

@@ -635,7 +635,7 @@ function getExamUser(req) {
 // true = member, false = not a member, null = could not check
 async function checkChannelMember(userId) {
   try {
-    const member = await bot.api.getChatMember(process.env.CHANNEL_ID, userId);
+    const member = await bot.api.getChatMember(process.env.EXAM_CHANNEL_ID || process.env.CHANNEL_ID, userId);
     return (
       ["creator", "administrator", "member"].includes(member.status) ||
       (member.status === "restricted" && member.is_member === true)
@@ -737,7 +737,7 @@ app.post("/api/exam/session", async (req, res) => {
       return res.status(403).json({
         error: "This exam is only for members of our channel. Join the channel, then open the link again.",
         reason: "not_member",
-        joinLink: process.env.CHANNEL_INVITE_LINK || null,
+        joinLink: process.env.EXAM_CHANNEL_INVITE_LINK || process.env.CHANNEL_INVITE_LINK || null,
       });
     }
 
