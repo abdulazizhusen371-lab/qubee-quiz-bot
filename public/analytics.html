@@ -128,6 +128,21 @@
       </table>
     </div>
   </div>
+    <div class="card">
+    <strong>Exam Results</strong><br><br>
+    <select id="examSelect"><option value="">Loading exams...</option></select>
+    <button id="examResultsBtn">Show results</button>
+
+    <p id="examSummary" style="color:#555;"></p>
+    <div style="overflow-x:auto;">
+      <table id="examTable" style="display:none;">
+        <thead>
+          <tr><th>#</th><th>Name</th><th>Score</th><th>Time</th><th>Contact</th></tr>
+        </thead>
+        <tbody id="examBody"></tbody>
+      </table>
+    </div>
+  </div>
   <script>
     // Fill week dropdown 1-24
     const weekSelect = document.getElementById("weekSelect");

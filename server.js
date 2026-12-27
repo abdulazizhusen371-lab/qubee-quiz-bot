@@ -619,6 +619,7 @@ app.post("/api/questions/delete-all", async (req, res) => {
     res.status(500).json({ error: "Server error while deleting questions." });
   }
 });
+
 // ===================== TELEGRAM BOT =====================
 // ===================== TIMED EXAMS: STUDENT SIDE =====================
 
@@ -888,6 +889,78 @@ app.post("/api/exam/submit", async (req, res) => {
     res.json(await buildExamResult(done, exam));
   } catch (err) {
     console.error("Error in /api/exam/submit:", err);
+    res.status(500).json({ error: "Server error." });
+  }
+});
+// ===== Admin: exam results =====
+function getAdminUser(req) {
+  const user = getExamUser(req);
+  const adminIds = (process.env.ADMIN_TELEGRAM_IDS || "").split(",").map((id) => Number(id.trim()));
+  return user && adminIds.includes(Number(user.id)) ? user : null;
+}
+
+// The list of exams for the dropdown
+app.get("/api/admin/exams", async (req, res) => {
+  try {
+    if (!getAdminUser(req)) return res.status(403).json({ error: "Admins only." });
+    await closeExpiredExams();
+
+    const exams = await examsCollection.find({}).sort({ createdAt: -1 }).limit(50).toArray();
+    res.json({
+      success: true,
+      exams: exams.map((e) => ({
+        code: e.code,
+        title: e.title,
+        grade: e.grade,
+        subject: e.subject,
+        unit: e.unit,
+        status: e.status,
+      })),
+    });
+  } catch (err) {
+    console.error("Error listing exams:", err);
+    res.status(500).json({ error: "Server error." });
+  }
+});
+
+// Every student who started one exam, ranked
+app.get("/api/admin/exam-results", async (req, res) => {
+  try {
+    if (!getAdminUser(req)) return res.status(403).json({ error: "Admins only." });
+    await closeExpiredExams();
+
+    const exam = await examsCollection.findOne({ code: String(req.query.code || "") });
+    if (!exam) return res.status(404).json({ error: "Exam not found." });
+
+    const sessions = await examSessionsCollection.find({ examId: String(exam._id) }).toArray();
+
+    const finished = sessions
+      .filter((s) => s.status === "submitted")
+      .sort((a, b) => b.score - a.score || a.timeTakenSec - b.timeTakenSec);
+    const running = sessions.filter((s) => s.status !== "submitted");
+
+    const rows = [...finished, ...running].map((s) => ({
+      name: s.name,
+      username: /^[A-Za-z0-9_]{3,32}$/.test(s.username || "") ? s.username : null,
+      status: s.status,
+      score: s.status === "submitted" ? s.score : null,
+      totalQuestions: s.totalQuestions || s.questionIds.length,
+      timeTakenSec: s.timeTakenSec ?? null,
+    }));
+
+    const averagePercent = finished.length
+      ? Math.round((finished.reduce((sum, s) => sum + s.score / s.totalQuestions, 0) / finished.length) * 100)
+      : null;
+
+    res.json({
+      success: true,
+      exam: { title: exam.title, status: exam.status },
+      rows,
+      finishedCount: finished.length,
+      averagePercent,
+    });
+  } catch (err) {
+    console.error("Error loading exam results:", err);
     res.status(500).json({ error: "Server error." });
   }
 });
