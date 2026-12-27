@@ -809,6 +809,139 @@ bot.on("message:photo", async (ctx) => {
     await ctx.reply("Couldn't post to the channel. Check that the bot is a channel admin with permission to post, and that CHANNEL_ID is correct.");
   }
 });
+// ===== Timed exams: admin controls =====
+const MAX_EXAM_MINUTES = 120;
+
+function isAdmin(ctx) {
+  const adminIds = (process.env.ADMIN_TELEGRAM_IDS || "").split(",").map((id) => Number(id.trim()));
+  return adminIds.includes(ctx.from.id);
+}
+
+function eatTime(date) {
+  return new Date(date).toLocaleTimeString("en-GB", {
+    timeZone: "Africa/Addis_Ababa",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+// Understands 1:30, 2h, 1.5h, 45m and 90 (minutes)
+function parseDuration(text) {
+  const t = String(text || "").trim().toLowerCase();
+  let m;
+  if ((m = /^(\d+):(\d{1,2})$/.exec(t))) return Number(m[1]) * 60 + Number(m[2]);
+  if ((m = /^(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?$/.exec(t))) return Math.round(Number(m[1]) * 60);
+  if ((m = /^(\d+)\s*m(?:in(?:ute)?s?)?$/.exec(t))) return Number(m[1]);
+  if ((m = /^(\d+)$/.exec(t))) return Number(m[1]);
+  return null;
+}
+
+async function openExam(code, minutes) {
+  const exam = await examsCollection.findOne({ code });
+  if (!exam) return { ok: false, message: "No exam found with that code." };
+  if (exam.status === "open") {
+    return { ok: false, message: `This exam is already open until ${eatTime(exam.closesAt)} (Ethiopian time).` };
+  }
+  if (exam.status === "closed") return { ok: false, message: "This exam is already closed." };
+  if (!minutes || minutes < 1 || minutes > MAX_EXAM_MINUTES) {
+    return { ok: false, message: "The length must be between 1 minute and 2 hours." };
+  }
+
+  const now = new Date();
+  const closesAt = new Date(now.getTime() + minutes * 60 * 1000);
+  await examsCollection.updateOne(
+    { _id: exam._id },
+    { $set: { status: "open", openedAt: now, closesAt, durationMinutes: minutes } }
+  );
+  return {
+    ok: true,
+    message: `✅ "${exam.title}" is open for ${minutes} min, until ${eatTime(closesAt)} (Ethiopian time).`,
+  };
+}
+
+// Closing an exam adds its questions to the unit
+async function closeExam(exam) {
+  const now = new Date();
+  await examsCollection.updateOne(
+    { _id: exam._id },
+    { $set: { status: "closed", closedAt: now, closesAt: now } }
+  );
+  await questionsCollection.updateMany({ examId: String(exam._id) }, { $set: { hidden: false } });
+}
+
+async function closeExpiredExams() {
+  try {
+    const expired = await examsCollection
+      .find({ status: "open", closesAt: { $lte: new Date() } })
+      .toArray();
+    for (const exam of expired) await closeExam(exam);
+  } catch (err) {
+    console.error("closeExpiredExams failed:", err.message);
+  }
+}
+
+bot.command("exams", async (ctx) => {
+  if (!isAdmin(ctx)) return;
+
+  const exams = await examsCollection
+    .find({ status: { $in: ["draft", "open"] } })
+    .sort({ createdAt: -1 })
+    .limit(10)
+    .toArray();
+
+  if (exams.length === 0) {
+    return ctx.reply("No exams waiting. Save questions with the exam box ticked in the admin dashboard first.");
+  }
+
+  for (const exam of exams) {
+    const info = `📝 ${exam.title}\nGrade ${exam.grade} ${subjectNames[exam.subject]} — Unit ${exam.unit}\nCode: ${exam.code}`;
+    if (exam.status === "open") {
+      await ctx.reply(`${info}\n🟢 Open until ${eatTime(exam.closesAt)} (Ethiopian time)`, {
+        reply_markup: { inline_keyboard: [[{ text: "⏹ Close now", callback_data: `exam_close:${exam.code}` }]] },
+      });
+    } else {
+      await ctx.reply(`${info}\n⚪ Not opened yet`, {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: "▶️ Open 2 hours", callback_data: `exam_open:${exam.code}:120` },
+              { text: "▶️ Open 1.5 hours", callback_data: `exam_open:${exam.code}:90` },
+            ],
+            [{ text: "▶️ Open 1 hour", callback_data: `exam_open:${exam.code}:60` }],
+          ],
+        },
+      });
+    }
+  }
+  await ctx.reply("For another length, type: /openexam CODE 1:30");
+});
+
+bot.command("openexam", async (ctx) => {
+  if (!isAdmin(ctx)) return;
+  const [code, durationText] = (ctx.match || "").trim().split(/\s+/);
+  const minutes = parseDuration(durationText);
+  if (!code || !minutes) {
+    return ctx.reply("Usage: /openexam CODE 2h\nOther examples: /openexam CODE 1:30 or /openexam CODE 45m");
+  }
+  const result = await openExam(code, minutes);
+  await ctx.reply(result.message);
+});
+
+bot.callbackQuery(/^exam_open:(\w+):(\d+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (!isAdmin(ctx)) return;
+  const result = await openExam(ctx.match[1], Number(ctx.match[2]));
+  await ctx.reply(result.message);
+});
+
+bot.callbackQuery(/^exam_close:(\w+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (!isAdmin(ctx)) return;
+  const exam = await examsCollection.findOne({ code: ctx.match[1] });
+  if (!exam || exam.status !== "open") return ctx.reply("That exam is not open.");
+  await closeExam(exam);
+  await ctx.reply(`⏹ "${exam.title}" is closed. Its questions have been added to the unit.`);
+});
 // Catch-all: responds to any other text message that isn't a recognized command/button
 bot.on("message:text", async (ctx) => {
   await ctx.reply("To start the quiz, please write /start");
@@ -825,6 +958,7 @@ app.listen(PORT, () => {
 connectDB()
   .then(() => {
     console.log("MongoDB connected successfully");
+        setInterval(closeExpiredExams, 30 * 1000);
     bot.start();
     console.log("Bot is running...");
   })
