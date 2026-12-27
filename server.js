@@ -49,6 +49,7 @@ let quizAttemptsCollection;
 let currentWeekCollection;
 let studentsCollection;
 let examsCollection;
+let examSessionsCollection;
 let channelQuizAttemptsCollection;
 
 cloudinary.config({
@@ -68,6 +69,8 @@ async function connectDB() {
   channelQuizAttemptsCollection = db.collection("channelQuizAttempts");
   studentsCollection = db.collection("students");
     examsCollection = db.collection("exams");
+      examSessionsCollection = db.collection("examSessions");
+  await examSessionsCollection.createIndex({ examId: 1, telegramId: 1 }, { unique: true });
   console.log("Connected to MongoDB (server)");
 }
 
@@ -617,7 +620,274 @@ app.post("/api/questions/delete-all", async (req, res) => {
   }
 });
 // ===================== TELEGRAM BOT =====================
+// ===================== TIMED EXAMS: STUDENT SIDE =====================
 
+// Reads the Telegram user from the Mini App's signed data (rejects data older than a day)
+function getExamUser(req) {
+  const initData = req.headers["x-telegram-init-data"];
+  const user = getTelegramUserFromInitData(initData);
+  if (!user) return null;
+  const authDate = Number(new URLSearchParams(initData).get("auth_date") || 0);
+  if (!authDate || Date.now() / 1000 - authDate > 86400) return null;
+  return user;
+}
+
+// true = member, false = not a member, null = could not check
+async function checkChannelMember(userId) {
+  try {
+    const member = await bot.api.getChatMember(process.env.CHANNEL_ID, userId);
+    return (
+      ["creator", "administrator", "member"].includes(member.status) ||
+      (member.status === "restricted" && member.is_member === true)
+    );
+  } catch (err) {
+    if (/user not found|PARTICIPANT_ID_INVALID|USER_ID_INVALID/i.test(err.message)) return false;
+    console.error("Channel membership check failed:", err.message);
+    return null;
+  }
+}
+
+// The exam's questions in the exact order this student received them
+async function getSessionQuestions(session) {
+  const docs = await questionsCollection.find({ _id: { $in: session.questionIds } }).toArray();
+  const byId = new Map(docs.map((d) => [String(d._id), d]));
+  return session.questionIds.map((id) => byId.get(String(id))).filter(Boolean);
+}
+
+// Grades an attempt on the server and locks it
+async function finalizeSession(session) {
+  const questions = await getSessionQuestions(session);
+  let score = 0;
+  questions.forEach((q, i) => {
+    if (q.choices[session.answers[i]]?.isCorrect === true) score++;
+  });
+  const endedAt = new Date(Math.min(Date.now(), new Date(session.deadline).getTime()));
+  await examSessionsCollection.updateOne(
+    { _id: session._id, status: "in_progress" },
+    {
+      $set: {
+        status: "submitted",
+        submittedAt: endedAt,
+        score,
+        totalQuestions: questions.length,
+        timeTakenSec: Math.round((endedAt - new Date(session.startedAt)) / 1000),
+      },
+    }
+  );
+}
+
+async function finalizeOpenSessions(exam) {
+  const open = await examSessionsCollection
+    .find({ examId: String(exam._id), status: "in_progress" })
+    .toArray();
+  for (const session of open) await finalizeSession(session);
+}
+
+// What a student sees after finishing. Correct answers appear only once the exam is closed.
+async function buildExamResult(session, exam) {
+  const questions = await getSessionQuestions(session);
+  const revealed = exam.status === "closed";
+  return {
+    state: "submitted",
+    title: exam.title,
+    score: session.score,
+    totalQuestions: session.totalQuestions,
+    timeTakenSec: session.timeTakenSec,
+    revealed,
+    questions: questions.map((q, i) => {
+      const yourChoice = session.answers[i];
+      const item = {
+        questionText: q.questionText,
+        imageUrl: q.imageUrl || null,
+        choices: q.choices.map((c) => ({ text: c.text })),
+        yourChoice: yourChoice === null || yourChoice === undefined ? null : yourChoice,
+        wasCorrect: q.choices[yourChoice]?.isCorrect === true,
+      };
+      if (revealed) {
+        item.correctIndex = q.choices.findIndex((c) => c.isCorrect);
+        item.explanation = q.explanation || null;
+      }
+      return item;
+    }),
+  };
+}
+
+// Opens an exam page: checks the student, then returns the intro, the running exam, or the result
+app.post("/api/exam/session", async (req, res) => {
+  try {
+    await closeExpiredExams();
+
+    const user = getExamUser(req);
+    if (!user) {
+      return res.status(403).json({ error: "Please open this exam from Telegram.", reason: "no_telegram" });
+    }
+
+    const code = String(req.body.code || "").trim();
+    const exam = await examsCollection.findOne({ code });
+    if (!exam) return res.status(404).json({ error: "This exam link is not valid." });
+
+    const isMember = await checkChannelMember(user.id);
+    if (isMember === null) {
+      return res.status(503).json({ error: "Could not check your channel membership right now. Please try again in a minute." });
+    }
+    if (!isMember) {
+      return res.status(403).json({
+        error: "This exam is only for members of our channel. Join the channel, then open the link again.",
+        reason: "not_member",
+        joinLink: process.env.CHANNEL_INVITE_LINK || null,
+      });
+    }
+
+    const examId = String(exam._id);
+    const telegramId = String(user.id);
+    let session = await examSessionsCollection.findOne({ examId, telegramId });
+
+    if (exam.status === "draft") {
+      return res.status(409).json({ error: "This exam has not opened yet.", reason: "not_open" });
+    }
+
+    if (session && session.status === "submitted") {
+      return res.json(await buildExamResult(session, exam));
+    }
+
+    if (exam.status === "closed") {
+      return res.json({ state: "closed", title: exam.title, grade: exam.grade, subject: exam.subject, unit: exam.unit });
+    }
+
+    // From here on the exam is open
+    const now = new Date();
+
+    if (session && now >= new Date(session.deadline)) {
+      await finalizeSession(session);
+      session = await examSessionsCollection.findOne({ _id: session._id });
+      return res.json(await buildExamResult(session, exam));
+    }
+
+    if (!session) {
+      const docs = await questionsCollection.find({ examId }).sort({ createdAt: 1, _id: 1 }).toArray();
+      if (docs.length === 0) return res.status(409).json({ error: "This exam has no questions." });
+
+      const fullMs = docs.length * 2 * 60 * 1000;
+      const windowLeftMs = new Date(exam.closesAt) - now;
+      if (windowLeftMs < 60 * 1000) {
+        return res.status(409).json({ error: "The exam is about to close, so it is too late to start.", reason: "too_late" });
+      }
+      const allowedMs = Math.min(fullMs, windowLeftMs);
+      const cappedByWindow = fullMs > windowLeftMs;
+
+      if (req.body.start !== true) {
+        // Intro screen: the clock has not started
+        return res.json({
+          state: "ready",
+          title: exam.title,
+          totalQuestions: docs.length,
+          secondsAllowed: Math.round(allowedMs / 1000),
+          cappedByWindow,
+        });
+      }
+
+      session = {
+        examId,
+        examCode: exam.code,
+        telegramId,
+        name: user.first_name || "Student",
+        username: user.username || null,
+        questionIds: docs.map((d) => d._id),
+        answers: docs.map(() => null),
+        startedAt: now,
+        deadline: new Date(now.getTime() + allowedMs),
+        cappedByWindow,
+        status: "in_progress",
+      };
+      try {
+        const inserted = await examSessionsCollection.insertOne(session);
+        session._id = inserted.insertedId;
+      } catch (e) {
+        if (e.code !== 11000) throw e;
+        session = await examSessionsCollection.findOne({ examId, telegramId });
+      }
+    }
+
+    const questions = await getSessionQuestions(session);
+    res.json({
+      state: "in_progress",
+      title: exam.title,
+      totalQuestions: questions.length,
+      secondsLeft: Math.max(0, Math.round((new Date(session.deadline) - Date.now()) / 1000)),
+      cappedByWindow: session.cappedByWindow === true,
+      savedAnswers: session.answers,
+      questions: questions.map((q) => ({
+        questionText: q.questionText,
+        imageUrl: q.imageUrl || null,
+        choices: q.choices.map((c) => ({ text: c.text })),
+      })),
+    });
+  } catch (err) {
+    console.error("Error in /api/exam/session:", err);
+    res.status(500).json({ error: "Server error." });
+  }
+});
+
+// Saves one answer as the student taps it
+app.post("/api/exam/answer", async (req, res) => {
+  try {
+    const user = getExamUser(req);
+    if (!user) return res.status(403).json({ error: "Please open this exam from Telegram." });
+
+    const { code, index, choice } = req.body;
+    const exam = await examsCollection.findOne({ code: String(code || "") });
+    if (!exam) return res.status(404).json({ error: "Exam not found." });
+
+    const session = await examSessionsCollection.findOne({
+      examId: String(exam._id),
+      telegramId: String(user.id),
+    });
+    if (!session || session.status !== "in_progress") {
+      return res.status(409).json({ error: "This exam is not in progress for you.", reason: "not_in_progress" });
+    }
+    if (new Date() >= new Date(session.deadline)) {
+      return res.status(409).json({ error: "Time is up.", reason: "time_up" });
+    }
+    if (
+      !Number.isInteger(index) || index < 0 || index >= session.answers.length ||
+      !Number.isInteger(choice) || choice < 0
+    ) {
+      return res.status(400).json({ error: "Invalid answer." });
+    }
+
+    await examSessionsCollection.updateOne({ _id: session._id }, { $set: { [`answers.${index}`]: choice } });
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Error in /api/exam/answer:", err);
+    res.status(500).json({ error: "Server error." });
+  }
+});
+
+// Finishes the exam (also used when the time runs out) and returns the result
+app.post("/api/exam/submit", async (req, res) => {
+  try {
+    await closeExpiredExams();
+
+    const user = getExamUser(req);
+    if (!user) return res.status(403).json({ error: "Please open this exam from Telegram." });
+
+    const exam = await examsCollection.findOne({ code: String(req.body.code || "") });
+    if (!exam) return res.status(404).json({ error: "Exam not found." });
+
+    const session = await examSessionsCollection.findOne({
+      examId: String(exam._id),
+      telegramId: String(user.id),
+    });
+    if (!session) return res.status(404).json({ error: "You have not started this exam." });
+
+    if (session.status === "in_progress") await finalizeSession(session);
+    const done = await examSessionsCollection.findOne({ _id: session._id });
+    res.json(await buildExamResult(done, exam));
+  } catch (err) {
+    console.error("Error in /api/exam/submit:", err);
+    res.status(500).json({ error: "Server error." });
+  }
+});
 const bot = new Bot(process.env.BOT_TOKEN);
 const subjectNames = { bio: "Biology", math: "Math", chem: "Chemistry", phys: "Physics" };
 const quizCodePattern = /^g(\d+)(bio|math|chem|phys)_u(\d+)$/;
@@ -867,6 +1137,7 @@ async function closeExam(exam) {
     { $set: { status: "closed", closedAt: now, closesAt: now } }
   );
   await questionsCollection.updateMany({ examId: String(exam._id) }, { $set: { hidden: false } });
+  await finalizeOpenSessions(exam);
 }
 
 async function closeExpiredExams() {
