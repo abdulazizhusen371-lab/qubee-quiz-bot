@@ -1040,6 +1040,50 @@ bot.command("postquiz", async (ctx) => {
     await ctx.reply("Couldn't post to the channel. Check that the bot is a channel admin with permission to post, and that CHANNEL_ID is correct.");
   }
 });
+// ===== Exam poster: a photo whose caption starts with /postexam CODE =====
+function examLink(ctx, code) {
+  return `https://t.me/${ctx.me.username}/${process.env.MINI_APP_SHORT_NAME}?startapp=exam_${code}`;
+}
+
+bot.command("postexam", async (ctx) => {
+  if (!isAdmin(ctx)) return;
+  await ctx.reply("To post an exam, send your poster as a photo with a caption that starts with:\n/postexam CODE");
+});
+
+bot.on("message:photo", async (ctx, next) => {
+  const raw = (ctx.message.caption || "").trim();
+  const match = /^\/postexam(?:@\w+)?\s+([a-zA-Z0-9]+)\s*([\s\S]*)$/.exec(raw);
+  if (!match) return next(); // not an exam post, so the quiz poster handler below can look at it
+
+  if (!isAdmin(ctx)) return;
+
+  if (!process.env.EXAM_CHANNEL_ID) {
+    return ctx.reply("EXAM_CHANNEL_ID is not set on the server.");
+  }
+  if (!process.env.MINI_APP_SHORT_NAME) {
+    return ctx.reply("MINI_APP_SHORT_NAME is not set on the server.");
+  }
+
+  const exam = await examsCollection.findOne({ code: match[1].toLowerCase() });
+  if (!exam) return ctx.reply("No exam found with that code.");
+
+  const caption = match[2].trim() || `📝 ${exam.title}\n\nTap Start Exam below when the exam opens 👇`;
+  const photo = ctx.message.photo[ctx.message.photo.length - 1].file_id;
+
+  try {
+    await ctx.api.sendPhoto(process.env.EXAM_CHANNEL_ID, photo, {
+      caption,
+      protect_content: true,
+      reply_markup: {
+        inline_keyboard: [[{ text: "📝 Start Exam", url: examLink(ctx, exam.code) }]],
+      },
+    });
+    await ctx.reply("Posted to the exam channel ✅");
+  } catch (err) {
+    console.error("postexam failed:", err.message);
+    await ctx.reply("Couldn't post to the exam channel. Check that the bot is an admin of that channel with permission to post, and that EXAM_CHANNEL_ID is correct.");
+  }
+});
 // Admin sends a poster photo to the bot with a caption like:
 //   /postquiz g9bio_u1
 //   (your caption text on the next lines)
