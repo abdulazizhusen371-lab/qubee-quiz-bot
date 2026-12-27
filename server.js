@@ -689,6 +689,9 @@ async function buildExamResult(session, exam) {
   const revealed = exam.status === "closed";
   return {
     state: "submitted",
+        grade: exam.grade,
+    subject: exam.subject,
+    unit: exam.unit,
     title: exam.title,
     score: session.score,
     totalQuestions: session.totalQuestions,

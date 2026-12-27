@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Exam</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f4f4f4; margin: 0; padding-bottom: 90px; color: #222; }
+    .top-bar { position: sticky; top: 0; background: white; padding: 10px 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); z-index: 10; }
+    .timer-row { display: flex; justify-content: space-between; font-weight: bold; color: #2c3e50; margin-bottom: 6px; }
+    #timerText.low { color: #c0392b; }
+    .progress-container { width: 100%; background: #ddd; border-radius: 20px; overflow: hidden; height: 12px; }
+    .progress-fill { height: 100%; background: #2c3e50; width: 0%; transition: width 0.3s ease; }
+    .page-title { color: #2c3e50; font-size: 18px; text-align: center; margin: 14px 20px 0; }
+    .question-card { background: white; margin: 14px 20px; padding: 18px; border-radius: 10px; }
+    .question-text { font-size: 17px; font-weight: bold; margin-bottom: 12px; }
+    .question-img { max-width: 100%; border-radius: 6px; margin-bottom: 12px; }
+    .choice { display: block; width: 100%; text-align: left; background: #f9f9f9; border: 2px solid #ddd; padding: 12px; border-radius: 8px; margin-bottom: 8px; font-size: 15px; cursor: pointer; box-sizing: border-box; }
+    .choice.selected { border-color: #2c3e50; background: #eaf0f6; }
+    .finish-bar { position: fixed; bottom: 0; left: 0; right: 0; background: white; padding: 14px 20px; box-shadow: 0 -2px 6px rgba(0,0,0,0.1); }
+    .finish-btn { width: 100%; padding: 14px; background: #2c3e50; color: white; font-size: 16px; font-weight: bold; border: none; border-radius: 8px; cursor: pointer; }
+    .center-card { background: white; margin: 24px 20px; padding: 22px; border-radius: 12px; text-align: center; }
+    .btn { display: block; width: 100%; margin-top: 12px; padding: 13px; background: #2c3e50; color: white; border: none; border-radius: 8px; font-size: 15px; cursor: pointer; box-sizing: border-box; }
+    .rules { text-align: left; color: #555; font-size: 14px; line-height: 1.5; padding-left: 18px; }
+    .warn { color: #b9770e; background: #fef5e7; padding: 8px; border-radius: 6px; font-size: 14px; }
+    .note { color: #555; background: #eaf2f8; padding: 10px; border-radius: 6px; font-size: 14px; }
+    .score { font-size: 44px; font-weight: bold; color: #2c3e50; margin: 8px 0; }
+    .qlabel { font-size: 13px; font-weight: bold; margin-bottom: 6px; }
+    .qlabel.ok { color: #27ae60; }
+    .qlabel.bad { color: #c0392b; }
+    .qlabel.none { color: #888; }
+    .rchoice { padding: 11px 12px; border: 2px solid #ddd; border-radius: 8px; margin-bottom: 8px; background: #f9f9f9; font-size: 15px; }
+    .rchoice.correct-answer { border-color: #27ae60; background: #eafaf1; }
+    .rchoice.wrong-answer { border-color: #c0392b; background: #fdecea; }
+    .mark { float: right; font-weight: bold; }
+    .expl-toggle { display: block; width: 100%; text-align: left; background: #fef9e7; border: 1px solid #f0e2a8; color: #7a5c00; padding: 10px 12px; border-radius: 8px; font-size: 14px; cursor: pointer; margin-top: 6px; box-sizing: border-box; }
+    .expl-box { display: none; background: #fef9e7; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-top: 6px; line-height: 1.5; }
+    .toast { display: none; position: fixed; bottom: 80px; left: 20px; right: 20px; background: #333; color: white; padding: 12px; border-radius: 8px; text-align: center; font-size: 14px; z-index: 50; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code") || "";
+    const initData = (tg && tg.initData) || "";
+    const subjectNames = { bio: "Biology", math: "Math", chem: "Chemistry", phys: "Physics" };
+    const app = document.getElementById("app");
+
+    if (tg) {
+      if (tg.ready) tg.ready();
+      if (tg.expand) tg.expand();
+      tg.BackButton.hide();
+    }
+
+    // ---------- state ----------
+    let examData = null;
+    let answers = [];
+    let unsaved = new Set();
+    let saveChain = Promise.resolve();
+    let baseSecondsLeft = 0;
+    let basePerf = 0;
+    let timerHandle = null;
+    let finished = false;
+    let submitting = false;
+    let practiceTarget = null;
+    let joinLink = null;
+
+    // ---------- helpers ----------
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text == null ? "" : String(text);
+      return div.innerHTML;
+    }
+
+    function cleanText(text) {
+      return String(text).replace(/^\d+[\.\)]\s*/, "");
+    }
+
+    function formatDuration(sec) {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      if (m === 0) return `${s} s`;
+      return s ? `${m} min ${s} s` : `${m} min`;
+    }
+
+    function renderMath(container) {
+      if (window.renderMathInElement) {
+        renderMathInElement(container, {
+          delimiters: [{ left: "$", right: "$", display: false }],
+          throwOnError: false,
+        });
+      }
+    }
+
+    function showToast(text) {
+      let t = document.getElementById("toast");
+      if (!t) {
+        t = document.createElement("div");
+        t.id = "toast";
+        t.className = "toast";
+        document.body.appendChild(t);
+      }
+      t.textContent = text;
+      t.style.display = "block";
+      clearTimeout(t._hide);
+      t._hide = setTimeout(() => (t.style.display = "none"), 3500);
+    }
+
+    function askConfirm(message, callback) {
+      if (tg && tg.showConfirm) tg.showConfirm(message, callback);
+      else callback(confirm(message));
+    }
+
+    async function api(path, body) {
+      const response = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-telegram-init-data": initData },
+        body: JSON.stringify({ code, ...body }),
+      });
+      let data = {};
+      try { data = await response.json(); } catch (e) {}
+      return { ok: response.ok, status: response.status, data };
+    }
+
+    function showMessage(title, text, extraHtml) {
+      app.innerHTML = `<div class="center-card"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(text)}</p>${extraHtml || ""}</div>`;
+    }
+
+    function retryButton() {
+      return `<button class="btn" onclick="loadSession(false)">Try again</button>`;
+    }
+
+    function openJoin() {
+      if (!joinLink) return;
+      if (tg && tg.openTelegramLink && joinLink.startsWith("https://t.me/")) tg.openTelegramLink(joinLink);
+      else window.open(joinLink, "_blank");
+    }
+
+    function goPractice() {
+      if (!practiceTarget) return;
+      const { grade, subject, unit } = practiceTarget;
+      window.location.href = `archive-view.html?grade=${grade}&subject=${subject}&unit=${unit}`;
+    }
+
+    function stopExam() {
+      finished = true;
+      clearInterval(timerHandle);
+      if (tg && tg.disableClosingConfirmation) tg.disableClosingConfirmation();
+    }
+
+    // ---------- loading ----------
+    async function loadSession(start) {
+      app.innerHTML = `<div class="center-card"><p>Loading...</p></div>`;
+      let res;
+      try {
+        res = await api("/api/exam/session", start ? { start: true } : {});
+      } catch (e) {
+        return showMessage("No connection", "Please check your internet and try again.", retryButton());
+      }
+
+      const { ok, data } = res;
+
+      if (!ok) {
+        if (data.reason === "not_member") {
+          joinLink = data.joinLink || null;
+          const joinBtn = joinLink ? `<button class="btn" onclick="openJoin()">Join the channel</button>` : "";
+          return showMessage("Channel members only", data.error, joinBtn);
+        }
+        if (data.reason === "no_telegram") return showMessage("Open in Telegram", data.error);
+        return showMessage("Exam", data.error || "Something went wrong.", retryButton());
+      }
+
+      if (data.state === "ready") return renderIntro(data);
+      if (data.state === "in_progress") return renderExam(data);
+      if (data.state === "submitted") return renderResult(data);
+      if (data.state === "closed") return renderClosed(data);
+      showMessage("Exam", "Something went wrong.", retryButton());
+    }
+
+    // ---------- intro ----------
+    function renderIntro(d) {
+      app.innerHTML = `
+        <div class="center-card">
+          <h2>${escapeHtml(d.title)}</h2>
+          <p><strong>${d.totalQuestions}</strong> questions · <strong>${formatDuration(d.secondsAllowed)}</strong></p>
+          ${d.cappedByWindow ? `<p class="warn">The exam closes soon, so you have less time than usual.</p>` : ""}
+          <ul class="rules">
+            <li>The timer starts when you tap Start and cannot be paused.</li>
+            <li>Closing the app does not stop the clock.</li>
+            <li>You can take this exam only once.</li>
+            <li>When you finish you see your score and the questions you missed. Correct answers and explanations open when the exam closes.</li>
+          </ul>
+          <button class="btn" onclick="loadSession(true)">Start exam</button>
+        </div>`;
+    }
+
+    // ---------- exam ----------
+    function renderExam(d) {
+      examData = d;
+      answers = d.savedAnswers.map((a) => (a === undefined ? null : a));
+      unsaved = new Set();
+      saveChain = Promise.resolve();
+      baseSecondsLeft = d.secondsLeft;
+      basePerf = performance.now();
+      finished = false;
+      submitting = false;
+
+      let html = `
+        <div class="top-bar">
+          <div class="timer-row"><span id="timerText">--:--</span><span id="answeredText"></span></div>
+          <div class="progress-container"><div class="progress-fill" id="progressFill"></div></div>
+        </div>
+        <h1 class="page-title">${escapeHtml(d.title)}</h1>`;
+
+      d.questions.forEach((q, qi) => {
+        html += `<div class="question-card"><div class="question-text">Q${qi + 1}. ${cleanText(q.questionText)}</div>`;
+        if (q.imageUrl) html += `<img class="question-img" src="${q.imageUrl}">`;
+        q.choices.forEach((c, ci) => {
+          html += `<button class="choice${answers[qi] === ci ? " selected" : ""}" data-q="${qi}" data-c="${ci}" onclick="pick(${qi}, ${ci})">${c.text}</button>`;
+        });
+        html += `</div>`;
+      });
+
+      html += `<div class="finish-bar"><button class="finish-btn" onclick="tryFinish()">Finish exam</button></div>`;
+      app.innerHTML = html;
+      renderMath(app);
+      updateAnswered();
+      startTimer();
+      if (tg && tg.enableClosingConfirmation) tg.enableClosingConfirmation();
+    }
+
+    function updateAnswered() {
+      const total = examData.totalQuestions;
+      const n = answers.filter((a) => a !== null && a !== undefined).length;
+      document.getElementById("answeredText").textContent = `${n}/${total} answered`;
+      document.getElementById("progressFill").style.width = `${(n / total) * 100}%`;
+    }
+
+    function pick(qi, ci) {
+      if (finished) return;
+      answers[qi] = ci;
+      document.querySelectorAll(`.choice[data-q="${qi}"]`).forEach((b) => b.classList.remove("selected"));
+      document.querySelector(`.choice[data-q="${qi}"][data-c="${ci}"]`).classList.add("selected");
+      updateAnswered();
+      queueSave(qi, ci);
+    }
+
+    // Answers are sent one at a time, in the order the student tapped them
+    function queueSave(qi, ci) {
+      saveChain = saveChain.then(async () => {
+        const r = await saveAnswer(qi, ci);
+        if (r === "time_up") setTimeout(submitExam, 0);
+      });
+    }
+
+    async function saveAnswer(qi, ci) {
+      try {
+        const res = await api("/api/exam/answer", { index: qi, choice: ci });
+        if (res.ok) {
+          unsaved.delete(qi);
+          return true;
+        }
+        if (res.data.reason === "time_up" || res.data.reason === "not_in_progress") return "time_up";
+        unsaved.add(qi);
+      } catch (e) {
+        unsaved.add(qi);
+      }
+      showToast("Could not save your last answer. Check your connection.");
+      return false;
+    }
+
+    // ---------- timer ----------
+    function secondsLeftNow() {
+      return baseSecondsLeft - (performance.now() - basePerf) / 1000;
+    }
+
+    function startTimer() {
+      clearInterval(timerHandle);
+      const tick = () => {
+        const el = document.getElementById("timerText");
+        if (!el) return;
+        const left = Math.max(0, Math.ceil(secondsLeftNow()));
+        const m = Math.floor(left / 60);
+        const s = left % 60;
+        el.textContent = `⏱ ${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+        el.classList.toggle("low", left <= 60);
+        if (left <= 0 && !finished) submitExam();
+      };
+      tick();
+      timerHandle = setInterval(tick, 1000);
+    }
+
+    // When the app comes back to the foreground, take the time from the server again
+    document.addEventListener("visibilitychange", async () => {
+      if (document.visibilityState !== "visible" || finished || !examData) return;
+      try {
+        const res = await api("/api/exam/session", {});
+        if (!res.ok) return;
+        if (res.data.state === "in_progress") {
+          baseSecondsLeft = res.data.secondsLeft;
+          basePerf = performance.now();
+        } else if (res.data.state === "submitted") {
+          renderResult(res.data);
+        }
+      } catch (e) {}
+    });
+
+    // ---------- finishing ----------
+    function tryFinish() {
+      const unanswered = answers.filter((a) => a === null || a === undefined).length;
+      const message = unanswered > 0
+        ? `You have ${unanswered} unanswered question(s). Finish anyway? You cannot change your answers afterwards.`
+        : "Finish the exam? You cannot change your answers afterwards.";
+      askConfirm(message, (yes) => { if (yes) submitExam(); });
+    }
+
+    async function submitExam() {
+      if (submitting || finished) return;
+      submitting = true;
+      try {
+        await saveChain;
+        for (const qi of [...unsaved]) await saveAnswer(qi, answers[qi]);
+        const res = await api("/api/exam/submit", {});
+        if (res.ok && res.data.state === "submitted") {
+          renderResult(res.data);
+          submitting = false;
+          return;
+        }
+        showToast((res.data && res.data.error) || "Could not submit. Please try again.");
+      } catch (e) {
+        showToast("No connection. Trying again...");
+      }
+      submitting = false;
+    }
+
+    // ---------- result ----------
+    function renderResult(d) {
+      stopExam();
+      practiceTarget = { grade: d.grade, subject: d.subject, unit: d.unit };
+
+      let html = `
+        <div class="center-card">
+          <h2>${escapeHtml(d.title)}</h2>
+          <div class="score">${d.score}/${d.totalQuestions}</div>
+          <p>Time taken: ${formatDuration(d.timeTakenSec || 0)}</p>
+          ${d.revealed
+            ? `<p class="note">The exam is closed. Here are the correct answers and explanations.</p>`
+            : `<p class="note">The correct answers and explanations will open when the exam closes. Open this link again then.</p>`}
+        </div>`;
+
+      d.questions.forEach((q, qi) => {
+        const label = q.yourChoice === null
+          ? ["none", "— Not answered"]
+          : q.wasCorrect ? ["ok", "✓ Correct"] : ["bad", "✗ Missed"];
+
+        html += `<div class="question-card"><div class="qlabel ${label[0]}">${label[1]}</div>`;
+        html += `<div class="question-text">Q${qi + 1}. ${cleanText(q.questionText)}</div>`;
+        if (q.imageUrl) html += `<img class="question-img" src="${q.imageUrl}">`;
+
+        q.choices.forEach((c, ci) => {
+          let cls = "";
+          let mark = "";
+          if (d.revealed) {
+            if (ci === q.correctIndex) { cls = "correct-answer"; mark = "✓"; }
+            else if (ci === q.yourChoice) { cls = "wrong-answer"; mark = "✗"; }
+          } else if (ci === q.yourChoice) {
+            cls = q.wasCorrect ? "correct-answer" : "wrong-answer";
+            mark = q.wasCorrect ? "✓" : "✗";
+          }
+          html += `<div class="rchoice ${cls}">${c.text}${mark ? `<span class="mark">${mark}</span>` : ""}</div>`;
+        });
+
+        if (d.revealed && q.explanation) {
+          html += `<button class="expl-toggle" onclick="toggleExpl(this)">💡 Show explanation</button>`;
+          html += `<div class="expl-box">${escapeHtml(q.explanation).replace(/\n/g, "<br>")}</div>`;
+        }
+        html += `</div>`;
+      });
+
+      html += `<div style="margin: 0 20px 20px;">`;
+      if (d.revealed && practiceTarget.grade) {
+        html += `<button class="btn" onclick="goPractice()">Practise this unit</button>`;
+      } else {
+        html += `<button class="btn" onclick="loadSession(false)">Check again</button>`;
+      }
+      html += `</div>`;
+
+      app.innerHTML = html;
+      renderMath(app);
+      window.scrollTo(0, 0);
+    }
+
+    function toggleExpl(btn) {
+      const box = btn.nextElementSibling;
+      const open = box.style.display !== "block";
+      box.style.display = open ? "block" : "none";
+      btn.textContent = open ? "💡 Hide explanation" : "💡 Show explanation";
+    }
+
+    // ---------- closed, never taken ----------
+    function renderClosed(d) {
+      practiceTarget = { grade: d.grade, subject: d.subject, unit: d.unit };
+      app.innerHTML = `
+        <div class="center-card">
+          <h2>${escapeHtml(d.title)}</h2>
+          <p>This exam has closed. Its questions are now part of Grade ${escapeHtml(d.grade)} ${escapeHtml(subjectNames[d.subject] || d.subject)} — Unit ${escapeHtml(d.unit)}, where you can practise them.</p>
+          <button class="btn" onclick="goPractice()">Practise this unit</button>
+        </div>`;
+    }
+
+    // ---------- start ----------
+    if (!code) {
+      showMessage("Exam", "This exam link is not valid.");
+    } else {
+      loadSession(false);
+    }
+  </script>
+</body>
+</html>

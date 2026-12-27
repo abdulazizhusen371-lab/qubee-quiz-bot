@@ -7,18 +7,21 @@
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body style="font-family: Arial, sans-serif; text-align: center; padding-top: 80px; color: #2c3e50;">
-  <p id="msg">Loading quiz...</p>
+  <p id="msg">Loading...</p>
   <script>
     const tg = window.Telegram && window.Telegram.WebApp;
-    const code = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
-    const m = /^g(\d+)(bio|math|chem|phys)_u(\d+)$/.exec(code);
+    const startCode = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
+    const quiz = /^g(\d+)(bio|math|chem|phys)_u(\d+)$/.exec(startCode);
+    const exam = /^exam_([a-zA-Z0-9]+)$/.exec(startCode);
 
-    if (m) {
-      const [, grade, subject, unit] = m;
+    if (exam) {
+      window.location.replace(`exam.html?code=${exam[1]}`);
+    } else if (quiz) {
+      const [, grade, subject, unit] = quiz;
       window.location.replace(`archive-view.html?grade=${grade}&subject=${subject}&unit=${unit}&track=1`);
     } else {
       document.getElementById("msg").textContent =
-        "This quiz link isn't valid. Please open the quiz from the channel post again.";
+        "This link isn't valid. Please open it from the channel post again.";
     }
   </script>
 </body>
