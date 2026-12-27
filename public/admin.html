@@ -108,6 +108,12 @@
 <input type="file" id="imageInput" accept="image/*">
 <button id="uploadImageBtn" type="button">Upload Image</button>
 <p id="uploadStatus"></p>
+<div style="margin: 10px 0; padding: 10px; background: #eaf2f8; border-radius: 6px;">
+  <label>
+    <input type="checkbox" id="isExamCheck"> This is a timed exam (keep it out of the unit until the exam closes)
+  </label>
+  <input type="text" id="examTitle" placeholder="Exam title, e.g. Cell Structure Test" style="width: 100%; padding: 6px; margin-top: 8px; box-sizing: border-box;">
+</div>
 <button id="parseBtn">Parse Questions</button>
 <button id="saveBtn" style="background-color: #27ae60;">Save to Database</button>
 <p id="saveStatus"></p>
@@ -374,13 +380,18 @@ uploadImageBtn.addEventListener("click", async () => {
             unit,
             week,
             questions: lastParsedQuestions,
+                    questions: lastParsedQuestions,
+        exam: document.getElementById("isExamCheck").checked,
+        examTitle: document.getElementById("examTitle").value.trim(),
           }),
         });
 
         const result = await response.json();
 
         if (response.ok) {
-          saveStatus.textContent = `✅ Saved ${result.insertedCount} question(s) successfully!`;
+                  saveStatus.textContent = result.examCode
+            ? `✅ Exam saved (${result.insertedCount} questions). Exam code: ${result.examCode}. Keep this code, you need it to open the exam.`
+            : `✅ Saved ${result.insertedCount} question(s) successfully!`;
           saveStatus.style.color = "green";
                     document.getElementById("questionInput").value = "";
           lastParsedQuestions = [];

@@ -48,6 +48,7 @@ let questionsCollection;
 let quizAttemptsCollection;
 let currentWeekCollection;
 let studentsCollection;
+let examsCollection;
 let channelQuizAttemptsCollection;
 
 cloudinary.config({
@@ -66,6 +67,7 @@ async function connectDB() {
   currentWeekCollection = db.collection("currentWeek");
   channelQuizAttemptsCollection = db.collection("channelQuizAttempts");
   studentsCollection = db.collection("students");
+    examsCollection = db.collection("exams");
   console.log("Connected to MongoDB (server)");
 }
 
@@ -108,24 +110,51 @@ app.post("/api/questions/cleanup-numbering", async (req, res) => {
 
 app.post("/api/questions/save", async (req, res) => {
   try {
-    const { grade, subject, unit, week, questions } = req.body;
+    const { grade, subject, unit, week, questions, exam, examTitle } = req.body;
+
     if (!grade || !subject || !unit || !week) {
       return res.status(400).json({ error: "Missing grade, subject, unit, or week." });
     }
     if (!questions || questions.length === 0) {
       return res.status(400).json({ error: "No questions to save." });
     }
+    if (exam && !String(examTitle || "").trim()) {
+      return res.status(400).json({ error: "Please enter an exam title." });
+    }
+
+    let examId = null;
+    let examCode = null;
+
+    if (exam) {
+      examCode = require("crypto").randomBytes(3).toString("hex");
+      const examResult = await examsCollection.insertOne({
+        code: examCode,
+        title: String(examTitle).trim(),
+        grade,
+        subject,
+        unit,
+        status: "draft",
+        createdAt: new Date(),
+      });
+      examId = String(examResult.insertedId);
+    }
+
     const documentsToInsert = questions.map((q) => ({
-      grade, subject, unit, week,
+      grade,
+      subject,
+      unit,
+      week,
       questionText: q.questionText,
       choices: q.choices,
       imageUrl: q.imageUrl || null,
       explanation: q.explanation || null,
+      examId,
+      hidden: exam ? true : false,
       createdAt: new Date(),
-
     }));
+
     const result = await questionsCollection.insertMany(documentsToInsert);
-    res.json({ success: true, insertedCount: result.insertedCount });
+    res.json({ success: true, insertedCount: result.insertedCount, examCode });
   } catch (err) {
     console.error("Error saving questions:", err);
     res.status(500).json({ error: "Server error while saving questions." });
@@ -156,7 +185,7 @@ app.get("/api/quiz-questions", async (req, res) => {
       return res.status(400).json({ error: "Missing grade, subject, or week." });
     }
     const questions = await questionsCollection
-      .find({ grade, subject, week })
+            .find({ grade, subject, week, hidden: { $ne: true } })
       .sort({ createdAt: 1 })
       .toArray();
     res.json({ success: true, questions });
@@ -175,7 +204,7 @@ app.get("/api/archive-questions", async (req, res) => {
     }
 
     const questions = await questionsCollection
-      .find({ grade, subject, unit })
+            .find({ grade, subject, unit, hidden: { $ne: true } })
       .sort({ createdAt: 1 })
       .toArray();
 
