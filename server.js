@@ -166,12 +166,12 @@ app.post("/api/questions/save", async (req, res) => {
 
 app.get("/api/questions", async (req, res) => {
   try {
-    const { grade, subject, unit, week } = req.query;
-    if (!grade || !subject || !unit || !week) {
-      return res.status(400).json({ error: "Missing grade, subject, unit, or week." });
+    const { grade, subject, unit } = req.query;
+    if (!grade || !subject || !unit) {
+      return res.status(400).json({ error: "Missing grade, subject, or unit." });
     }
     const questions = await questionsCollection
-      .find({ grade, subject, unit, week })
+      .find({ grade, subject, unit })
       .sort({ createdAt: 1 })
       .toArray();
     res.json({ success: true, questions });
@@ -607,12 +607,13 @@ app.get("/api/channel-quiz/participants", async (req, res) => {
 // Deletes ALL saved questions for one grade/subject/unit/week
 app.post("/api/questions/delete-all", async (req, res) => {
   try {
-    const { grade, subject, unit, week } = req.body;
-    if (!grade || !subject || !unit || !week) {
-      return res.status(400).json({ error: "Missing grade, subject, unit, or week." });
+    const { grade, subject, unit } = req.body;
+    if (!grade || !subject || !unit) {
+      return res.status(400).json({ error: "Missing grade, subject, or unit." });
     }
 
-    const result = await questionsCollection.deleteMany({ grade, subject, unit, week });
+    // Questions of an exam that has not closed yet are protected
+    const result = await questionsCollection.deleteMany({ grade, subject, unit, hidden: { $ne: true } });
     res.json({ success: true, deletedCount: result.deletedCount });
   } catch (err) {
     console.error("Error deleting all questions:", err);

@@ -90,7 +90,7 @@
         <!-- We'll fill this in dynamically based on subject later -->
       </select>
 
-      <select id="weekSelect">
+      <select id="weekSelect" style="display:none;">
   <option value="">Select Week</option>
 </select>
     </div>
@@ -117,7 +117,7 @@
 <button id="parseBtn">Parse Questions</button>
 <button id="saveBtn" style="background-color: #27ae60;">Save to Database</button>
 <p id="saveStatus"></p>
-<div style="margin: 20px 0; padding: 15px; background: #fef9e7; border-radius: 6px;">
+<div style="display: none; margin: 20px 0; padding: 15px; background: #fef9e7; border-radius: 6px;">
   <strong>Set "This Week's Quiz" (live for students):</strong><br>
   Grade: <span id="publishGrade">-</span> | Subject: <span id="publishSubject">-</span> | Week: <span id="publishWeek">-</span>
   <br>
@@ -642,7 +642,7 @@ document.getElementById("deleteAllBtn").addEventListener("click", async () => {
   }
 
   const confirmed = confirm(
-    `Delete ALL saved questions for Grade ${grade}, ${subject}, Unit ${unit}, Week ${week}?\n\nThis cannot be undone.`
+        `Delete ALL saved questions for Grade ${grade}, ${subject}, Unit ${unit}?\n\nThis removes every question of the unit, from all weeks. This cannot be undone.`
   );
   if (!confirmed) return;
 
@@ -664,6 +664,8 @@ document.getElementById("deleteAllBtn").addEventListener("click", async () => {
     alert("Network error while deleting.");
   }
 });
+// The week is no longer used. Every save uses one fixed value in the background.
+document.getElementById("weekSelect").value = "1";
   </script>
 </body>
 </html>
