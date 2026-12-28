@@ -7,7 +7,7 @@ const path = require("path");
 const { MongoClient, ObjectId } = require("mongodb");
 const cloudinary = require("cloudinary").v2;
 const multer = require("multer");
-const { Bot, Keyboard } = require("grammy");
+const { Bot, Keyboard, InlineKeyboard } = require("grammy");
 const crypto = require("crypto");
 
 const app = express();
@@ -979,16 +979,30 @@ bot.use(async (ctx, next) => {
   if (ctx.chat && ctx.chat.type !== "private") return;
   await next();
 });
-function showLandingMenu(ctx) {
-  const keyboard = new Keyboard()
-    .text("📝 This Week's Quiz")
+const GRADES = [9, 10, 11, 12];
+
+function mainKeyboard() {
+  return new Keyboard()
+    .text("Grade 9").text("Grade 10")
     .row()
-    .text("📚 All Quizzes")
+    .text("Grade 11").text("Grade 12")
     .row()
     .text("🎓 Model Exams")
     .resized();
+}
 
-  return ctx.reply("What would you like to do?", { reply_markup: keyboard });
+function gradeInlineKeyboard() {
+  return new InlineKeyboard()
+    .text("Grade 9", "g:9").text("Grade 10", "g:10")
+    .row()
+    .text("Grade 11", "g:11").text("Grade 12", "g:12");
+}
+
+// Welcome message (sets the bottom menu), then the grade buttons
+async function showLandingMenu(ctx) {
+  const name = ctx.from && ctx.from.first_name ? `, ${ctx.from.first_name}` : "";
+  await ctx.reply(`Welcome to Qubee Tutorial Quiz${name}! 👋`, { reply_markup: mainKeyboard() });
+  await ctx.reply("Choose your grade to start 👇", { reply_markup: gradeInlineKeyboard() });
 }
 
 bot.command("start", async (ctx) => {
@@ -1028,36 +1042,57 @@ bot.command("start", async (ctx) => {
     return;
   }
 
-  await ctx.reply(
-    existingStudent ? "Welcome back to Qubee Tutorial Quiz!" : `Welcome to Qubee Tutorial Quiz, ${name}!`
-  );
   await showLandingMenu(ctx);
 });
 
-bot.hears("📝 This Week's Quiz", async (ctx) => {
-  const baseUrl = process.env.BASE_URL || "http://localhost:3000";
-  await ctx.reply("Tap below to start this week's quiz:", {
-    reply_markup: {
-      inline_keyboard: [
-        [
-          {
-            text: "📝 Open Quiz",
-            web_app: { url: `${baseUrl}/weekly-quiz.html` },
-          },
-        ],
-      ],
-    },
+// ===== Pick a quiz in the chat: grade, subject, unit =====
+async function sendSubjects(ctx, grade) {
+  await ctx.reply(`📘 Grade ${grade}\nChoose a subject 👇`, {
+    reply_markup: new InlineKeyboard()
+      .text("🧬 Biology", `s:${grade}:bio`).text("➗ Math", `s:${grade}:math`)
+      .row()
+      .text("⚗️ Chemistry", `s:${grade}:chem`).text("⚛️ Physics", `s:${grade}:phys`),
   });
+}
+
+// Grade buttons in the bottom menu
+for (const g of GRADES) {
+  bot.hears(`Grade ${g}`, (ctx) => sendSubjects(ctx, g));
+}
+
+// Grade buttons in the chat
+bot.callbackQuery(/^g:(\d+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  await sendSubjects(ctx, ctx.match[1]);
 });
 
-bot.hears("📚 All Quizzes", async (ctx) => {
+// Subject button: the unit buttons arrive as a reply under the subject message
+bot.callbackQuery(/^s:(\d+):(bio|math|chem|phys)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  const grade = ctx.match[1];
+  const subject = ctx.match[2];
   const baseUrl = process.env.BASE_URL || "http://localhost:3000";
-  await ctx.reply("Browse quizzes by grade, subject, and unit:", {
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: "📚 Browse All Quizzes", web_app: { url: `${baseUrl}/archive-grade.html` } }],
-      ],
-    },
+  const replyTo = { message_id: ctx.callbackQuery.message.message_id };
+
+  const units = (await questionsCollection.distinct("unit", { grade, subject, hidden: { $ne: true } }))
+    .filter((u) => /^\d+$/.test(u))
+    .sort((a, b) => Number(a) - Number(b));
+
+  if (units.length === 0) {
+    return ctx.reply(`No quizzes for Grade ${grade} ${subjectNames[subject]} yet. Please check again soon.`, {
+      reply_parameters: replyTo,
+    });
+  }
+
+  const keyboard = new InlineKeyboard();
+  units.forEach((u, i) => {
+    keyboard.webApp(`Unit ${u}`, `${baseUrl}/archive-view.html?grade=${grade}&subject=${subject}&unit=${u}&track=1`);
+    if ((i + 1) % 3 === 0) keyboard.row();
+  });
+
+  await ctx.reply(`📖 Grade ${grade} ${subjectNames[subject]}\nChoose a unit 👇`, {
+    reply_markup: keyboard,
+    reply_parameters: replyTo,
   });
 });
 
@@ -1335,7 +1370,7 @@ bot.callbackQuery(/^exam_close:(\w+)$/, async (ctx) => {
 });
 // Catch-all: responds to any other text message that isn't a recognized command/button
 bot.on("message:text", async (ctx) => {
-  await ctx.reply("To start the quiz, please write /start");
+    await showLandingMenu(ctx);
 });
 
 // ===================== START EVERYTHING =====================
