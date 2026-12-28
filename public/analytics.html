@@ -133,6 +133,8 @@
     <select id="examSelect"><option value="">Loading exams...</option></select>
     <button id="examResultsBtn">Show results</button>
 
+
+
     <p id="examSummary" style="color:#555;"></p>
     <div style="overflow-x:auto;">
       <table id="examTable" style="display:none;">
@@ -217,6 +219,7 @@
     alert("Error loading analytics.");
   }
 });
+
     function escapeHtml(text) {
       const div = document.createElement("div");
       div.textContent = text;
@@ -287,5 +290,105 @@
     });
     loadTotalStudents();
   </script>
+  <script>
+     function adminHeaders() {
+      const initData = (window.Telegram && Telegram.WebApp && Telegram.WebApp.initData) || "";
+      return { "x-telegram-init-data": initData };
+    }
+
+    function formatSeconds(sec) {
+      if (sec === null || sec === undefined) return "-";
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${m}m ${String(s).padStart(2, "0")}s`;
+    }
+
+    const examSubjectNames = { bio: "Biology", math: "Math", chem: "Chemistry", phys: "Physics" };
+
+    async function loadExamList() {
+      const select = document.getElementById("examSelect");
+      try {
+        const res = await fetch("/api/admin/exams", { headers: adminHeaders() });
+        const data = await res.json();
+        if (res.status === 403) {
+          select.innerHTML = `<option value="">Open from the bot with /admin</option>`;
+          return;
+        }
+        if (!res.ok) {
+          select.innerHTML = `<option value="">Could not load exams</option>`;
+          return;
+        }
+        if (data.exams.length === 0) {
+          select.innerHTML = `<option value="">No exams yet</option>`;
+          return;
+        }
+        select.innerHTML = data.exams
+          .map((e) => `<option value="${e.code}">${escapeHtml(e.title)} — G${e.grade} ${examSubjectNames[e.subject] || e.subject} U${e.unit} (${e.status})</option>`)
+          .join("");
+      } catch (err) {
+        select.innerHTML = `<option value="">Could not load exams</option>`;
+      }
+    }
+
+    document.getElementById("examResultsBtn").addEventListener("click", async () => {
+      const code = document.getElementById("examSelect").value;
+      const summary = document.getElementById("examSummary");
+      const table = document.getElementById("examTable");
+      const tbody = document.getElementById("examBody");
+
+      if (!code) {
+        summary.textContent = "Choose an exam first.";
+        return;
+      }
+
+      summary.textContent = "Loading...";
+      table.style.display = "none";
+
+      try {
+        const res = await fetch(`/api/admin/exam-results?code=${encodeURIComponent(code)}`, { headers: adminHeaders() });
+        const data = await res.json();
+
+        if (res.status === 403) {
+          summary.textContent = "⚠ Only admins can see this. Open the analytics page from the bot using /admin.";
+          return;
+        }
+        if (!res.ok) {
+          summary.textContent = `⚠ ${data.error}`;
+          return;
+        }
+
+        const statusText = data.exam.status === "open" ? "open now" : data.exam.status === "closed" ? "closed" : "not opened yet";
+        if (data.rows.length === 0) {
+          summary.textContent = `${data.exam.title} is ${statusText}. Nobody has started it yet.`;
+          return;
+        }
+
+        summary.textContent = `${data.exam.title} is ${statusText}. ${data.finishedCount} finished` +
+          (data.averagePercent !== null ? `, average ${data.averagePercent}%.` : ".");
+
+        tbody.innerHTML = "";
+        let rank = 0;
+        data.rows.forEach((r) => {
+          const done = r.status === "submitted";
+          if (done) rank++;
+          const contact = r.username
+            ? `<button onclick="openTelegramChat('${r.username}')">Message</button>`
+            : `<span style="color:#999;">No username</span>`;
+          tbody.innerHTML += `<tr>
+            <td>${done ? rank : "-"}</td>
+            <td>${escapeHtml(r.name)}</td>
+            <td>${done ? `${r.score}/${r.totalQuestions}` : "In progress"}</td>
+            <td>${formatSeconds(r.timeTakenSec)}</td>
+            <td>${contact}</td>
+          </tr>`;
+        });
+        table.style.display = "table";
+      } catch (err) {
+        summary.textContent = "⚠ Network error.";
+      }
+    });
+
+    loadExamList();
+</script>
 </body>
 </html>
